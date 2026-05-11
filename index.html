@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WEM PPA — Load-Generation Temporal Match</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f8f7f4; color: #1a1a18; padding: 2rem; min-height: 100vh; }
+  h1 { font-size: 18px; font-weight: 500; margin-bottom: 4px; }
+  .subtitle { font-size: 13px; color: #73726c; margin-bottom: 24px; }
+  .controls { display: grid; grid-template-columns: auto 1fr; gap: 10px 14px; align-items: start; margin-bottom: 16px; }
+  .row-label { font-size: 11px; color: #888780; text-transform: uppercase; letter-spacing: .04em; padding-top: 7px; }
+  .btn-group { display: flex; gap: 8px; flex-wrap: wrap; }
+  .pb { padding: 5px 14px; border-radius: 8px; font-size: 13px; cursor: pointer; border: 0.5px solid #c8c6bc; background: #fff; color: #73726c; transition: background .15s, color .15s, border-color .15s; }
+  .pb.on { background: #e6f1fb; color: #185fa5; border-color: #85b7eb; }
+  .chart-wrap { position: relative; height: 280px; margin-bottom: 12px; background: #fff; border-radius: 12px; border: 0.5px solid #d3d1c7; padding: 16px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 16px; font-size: 12px; color: #73726c; }
+  .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
+  .lsw { display: inline-block; width: 18px; height: 2px; margin-right: 4px; vertical-align: middle; }
+  .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 24px; }
+  .mc { background: #fff; border: 0.5px solid #d3d1c7; border-radius: 8px; padding: 12px 14px; }
+  .mc-l { font-size: 11px; color: #73726c; margin-bottom: 4px; }
+  .mc-v { font-size: 22px; font-weight: 500; color: #1a1a18; }
+  .mc-s { font-size: 11px; color: #888780; margin-top: 3px; }
+  .footer { font-size: 11px; color: #888780; border-top: 0.5px solid #d3d1c7; padding-top: 12px; }
+  @media (max-width: 600px) { body { padding: 1rem; } .metrics { grid-template-columns: repeat(2, 1fr); } .controls { grid-template-columns: 1fr; } .row-label { display: none; } }
+</style>
+</head>
+<body>
+
+<h1>WEM PPA — Load-Generation Temporal Match</h1>
+<p class="subtitle">Illustrative representative summer day · 48 half-hourly Trading Intervals · Coble-Neal Investments Pty Ltd, May 2026</p>
+
+<div class="controls">
+  <div class="row-label">Generation</div>
+  <div class="btn-group">
+    <button class="pb on" id="g-solar" onclick="setGen('solar',this)">Solar</button>
+    <button class="pb" id="g-wind" onclick="setGen('wind',this)">Wind</button>
+  </div>
+  <div class="row-label">Load type</div>
+  <div class="btn-group">
+    <button class="pb on" id="l-commercial" onclick="setLoad('commercial',this)">Commercial (9–5)</button>
+    <button class="pb" id="l-industrial" onclick="setLoad('industrial',this)">Industrial 24/7</button>
+    <button class="pb" id="l-residential" onclick="setLoad('residential',this)">Evening residential</button>
+  </div>
+</div>
+
+<div class="chart-wrap">
+  <canvas id="mc" role="img" aria-label="Stacked area chart showing firming, matched RE, and excess RE zones with generation and load lines overlaid across 48 half-hourly trading intervals"></canvas>
+</div>
+
+<div class="legend">
+  <span><span class="sw" style="background:#888780"></span>Firming (buy from grid)</span>
+  <span><span class="sw" style="background:#1D9E75"></span>Matched — used RE</span>
+  <span><span class="sw" style="background:#BA7517"></span>Excess RE (spilled)</span>
+  <span id="gen-legend-swatch"><span class="lsw" style="background:#D85A30"></span><span id="gen-legend-label">Solar generation</span></span>
+  <span><span class="lsw" style="background:repeating-linear-gradient(90deg,#185FA5 0,#185FA5 6px,transparent 6px,transparent 10px)"></span>Load</span>
+</div>
+
+<div class="metrics">
+  <div class="mc"><div class="mc-l">Volume match</div><div class="mc-v" id="vm">–</div><div class="mc-s">Annual MWh ratio</div></div>
+  <div class="mc"><div class="mc-l">Temporal match</div><div class="mc-v" id="tm">–</div><div class="mc-s" id="ql">–</div></div>
+  <div class="mc"><div class="mc-l">Firming needed</div><div class="mc-v" id="fm">–</div><div class="mc-s">% of load from grid</div></div>
+  <div class="mc"><div class="mc-l">Excess RE spilled</div><div class="mc-v" id="em">–</div><div class="mc-s">% of generation</div></div>
+</div>
+
+<div class="footer">
+  Generation profiles are illustrative synthetic data representing typical SWIS summer-day patterns.
+  Solar: bell-curve, 6am–6pm, peak ~5 MW. Wind: overnight base, morning lull, afternoon/evening peak, ~2 MW average.
+  Load profiles are normalised to a common scale. Temporal match = Used RE ÷ Total Load.
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+<script>
+const LBL = Array.from({length:48}, (_,i) => {
+  const h = String(Math.floor(i/2)).padStart(2,'0'), m = i%2 ? '30' : '00';
+  return `${h}:${m}`;
+});
+
+const GEN = {
+  solar: [0,0,0,0,0,0,0,0,0,0,0,0,0.3,0.8,1.5,2.3,3.1,3.8,4.4,4.8,5.0,5.1,5.2,5.2,5.1,4.9,4.6,4.2,3.7,3.2,2.5,1.8,1.1,0.5,0.2,0,0,0,0,0,0,0,0,0,0,0,0,0],
+  wind:  [1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.2,1.2,1.1,1.1,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.1,1.3,1.6,2.0,2.4,2.8,3.1,3.3,3.5,3.6,3.5,3.3,3.6,3.8,3.7,3.5,3.2,2.8,2.5,2.3,2.1,2.0,1.9,1.8]
+};
+
+const LOAD = {
+  commercial:  [1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.5,1.5,2.2,2.2,3.0,3.0,3.8,3.8,3.8,3.8,3.8,3.8,3.8,3.8,3.8,3.8,3.8,3.8,3.8,3.8,3.0,3.0,2.2,2.2,1.8,1.8,1.2,1.2,1.2,1.2,1.2,1.2,1.2,1.2,1.2,1.2],
+  industrial:  Array(48).fill(3.5),
+  residential: [1.2,1.2,1.2,1.0,1.0,1.0,1.0,1.0,1.2,1.2,1.2,1.2,1.8,1.8,1.5,1.5,1.5,1.5,1.3,1.3,1.3,1.3,1.3,1.3,1.3,1.3,1.3,1.4,1.5,1.6,1.8,2.2,2.6,3.0,3.5,4.0,4.2,4.2,3.8,3.5,3.0,2.5,2.2,2.0,1.8,1.8,1.5,1.3]
+};
+
+let curGen = 'solar', curLoad = 'commercial';
+
+function derive(gen, load) {
+  const cF = load.map((l,i) => Math.max(l - gen[i], 0));
+  const rawU = load.map((l,i) => Math.min(gen[i], l));
+  const rawE = gen.map((s,i) => Math.max(s - load[i], 0));
+  const cU = rawU.map((v,i) => +(v + cF[i]).toFixed(3));
+  const cE = rawE.map((v,i) => +(v + cU[i]).toFixed(3));
+  return [cF, cU, cE];
+}
+
+function calcStats(gen, load) {
+  let sG=0, sL=0, sU=0, sF=0, sE=0;
+  for (let i=0; i<48; i++) {
+    sG += gen[i]; sL += load[i];
+    sU += Math.min(gen[i], load[i]);
+    sF += Math.max(load[i] - gen[i], 0);
+    sE += Math.max(gen[i] - load[i], 0);
+  }
+  return {
+    vol: Math.round(sG/sL*100),
+    tmp: Math.round(sU/sL*100),
+    frm: Math.round(sF/sL*100),
+    exc: sG > 0 ? Math.round(sE/sG*100) : 0
+  };
+}
+
+function qLabel(t) {
+  if (t >= 75) return 'Strong — demand aligns with generation';
+  if (t >= 55) return 'Moderate — partial overlap';
+  if (t >= 35) return 'Weak — significant mismatch';
+  return 'Poor — profiles rarely coincide';
+}
+
+const [cF0, cU0, cE0] = derive(GEN.solar, LOAD.commercial);
+
+const chart = new Chart(document.getElementById('mc').getContext('2d'), {
+  type: 'line',
+  data: {
+    labels: LBL,
+    datasets: [
+      { label:'Firming',    data: cF0, fill:'origin', backgroundColor:'rgba(136,135,128,0.5)', borderColor:'rgba(0,0,0,0)', borderWidth:0, pointRadius:0, tension:0.35 },
+      { label:'Used RE',    data: cU0, fill:'-1',     backgroundColor:'rgba(29,158,117,0.62)', borderColor:'rgba(0,0,0,0)', borderWidth:0, pointRadius:0, tension:0.35 },
+      { label:'Excess RE',  data: cE0, fill:'-1',     backgroundColor:'rgba(186,117,23,0.48)', borderColor:'rgba(0,0,0,0)', borderWidth:0, pointRadius:0, tension:0.35 },
+      { label:'Generation', data: [...GEN.solar],  fill:false, borderColor:'#D85A30', borderWidth:2.5, pointRadius:0, tension:0.35 },
+      { label:'Load',       data: [...LOAD.commercial], fill:false, borderColor:'#185FA5', borderWidth:2, borderDash:[6,3], pointRadius:0, tension:0.3 }
+    ]
+  },
+  options: {
+    responsive: true,
+    maintainAspectRatio: false,
+    interaction: { mode:'index', intersect:false },
+    plugins: {
+      legend: { display: false },
+      tooltip: {
+        filter: item => item.datasetIndex >= 3,
+        callbacks: { label: c => `${c.dataset.label}: ${c.parsed.y.toFixed(1)} MW` }
+      }
+    },
+    scales: {
+      x: { ticks:{ maxTicksLimit:13, font:{size:10} }, grid:{ display:false } },
+      y: { min:0, max:7, title:{ display:true, text:'MW', font:{size:11} }, ticks:{ font:{size:11} }, grid:{ color:'rgba(0,0,0,0.06)' } }
+    }
+  }
+});
+
+function updateMetrics() {
+  const s = calcStats(GEN[curGen], LOAD[curLoad]);
+  document.getElementById('vm').textContent = s.vol + '%';
+  document.getElementById('tm').textContent = s.tmp + '%';
+  document.getElementById('fm').textContent = s.frm + '%';
+  document.getElementById('em').textContent = s.exc + '%';
+  document.getElementById('ql').textContent = qLabel(s.tmp);
+  const tc = document.getElementById('tm');
+  tc.style.color = s.tmp >= 75 ? '#085041' : s.tmp >= 55 ? '#0F6E56' : s.tmp >= 35 ? '#854F0B' : '#A32D2D';
+}
+
+function redraw() {
+  const gen = GEN[curGen], load = LOAD[curLoad];
+  const [cF, cU, cE] = derive(gen, load);
+  chart.data.datasets[0].data = cF;
+  chart.data.datasets[1].data = cU;
+  chart.data.datasets[2].data = cE;
+  chart.data.datasets[3].data = [...gen];
+  chart.data.datasets[3].borderColor = curGen === 'solar' ? '#D85A30' : '#3B6D11';
+  chart.data.datasets[4].data = [...load];
+  chart.update('active');
+  document.getElementById('gen-legend-label').textContent = curGen === 'solar' ? 'Solar generation' : 'Wind generation';
+  document.querySelector('#gen-legend-swatch .lsw').style.background = curGen === 'solar' ? '#D85A30' : '#3B6D11';
+  updateMetrics();
+}
+
+function setGen(key, btn) {
+  curGen = key;
+  document.querySelectorAll('#g-solar,#g-wind').forEach(b => b.classList.remove('on'));
+  btn.classList.add('on');
+  redraw();
+}
+
+function setLoad(key, btn) {
+  curLoad = key;
+  document.querySelectorAll('#l-commercial,#l-industrial,#l-residential').forEach(b => b.classList.remove('on'));
+  btn.classList.add('on');
+  redraw();
+}
+
+updateMetrics();
+</script>
+</body>
+</html>
